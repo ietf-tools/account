@@ -13,11 +13,7 @@
 
 </div>
 
-Authentik runs in the background as the identity source of truth; this app owns
-the entire public-facing user experience (sign in, register, password reset,
-legacy account migration) by driving authentik's **Flow Executor API** **directly
-from the browser**. There is no admin surface here — admins use the authentik
-admin interface directly.
+Authentik runs in the background as the identity source of truth; this app owns the entire public-facing user experience (sign in, register, password reset, legacy account migration) by driving authentik's **Flow Executor API** **directly from the browser**. There is no admin surface here — admins use the authentik admin interface directly.
 
 ## Architecture
 
