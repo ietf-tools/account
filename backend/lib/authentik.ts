@@ -335,6 +335,27 @@ export async function patchUser(
   )
 }
 
+// Remove a user outright. Irreversible — the one caller is lib/pending-cleanup.ts,
+// which re-reads the account immediately before calling this.
+export async function deleteUser(userPk: string | number): Promise<void> {
+  await adminFetch(`/core/users/${encodeURIComponent(userPk)}/`, { method: 'DELETE' })
+}
+
+// Accounts that *might* be unconfirmed sign-ups older than `joinedBefore`:
+// inactive, never signed in, internal. Only a narrowing — the API cannot filter on
+// attributes, and it silently ignores a filter it doesn't know (which returns
+// every user), so the caller must judge each row itself. See lib/pending-cleanup.ts.
+export async function listUnconfirmedCandidates(joinedBefore: Date): Promise<AuthentikUser[]> {
+  const query = new URLSearchParams({
+    is_active: 'false',
+    last_login__isnull: 'true',
+    type: 'internal',
+    date_joined__lt: joinedBefore.toISOString(),
+    ordering: 'date_joined'
+  })
+  return adminListAll<AuthentikUser>(`/core/users/?${query}`)
+}
+
 // ── Session identity (the browser's own authentik cookie, NOT the admin token) ──
 //
 // Resolve who is making a request by replaying the caller's authentik session

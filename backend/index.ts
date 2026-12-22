@@ -22,6 +22,7 @@ import accountRecoveryRoutes from './routes/account-recovery.ts'
 import healthRoutes from './routes/health.ts'
 import captchaRoutes from './routes/captcha.ts'
 import { captchaEnabled } from './lib/captcha.ts'
+import { startPendingAccountCleanup } from './lib/pending-cleanup.ts'
 import serviceRoutes from './routes/service.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -145,3 +146,5 @@ try {
   app.log.error(err)
   process.exit(1)
 }
+
+startPendingAccountCleanup(app.log)

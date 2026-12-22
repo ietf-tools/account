@@ -252,7 +252,10 @@ fresh cookie jar per `begin`.)
   `ietf-social-callback` and `ietf-recovery` refuse deactivated accounts with a real message, and the
   backend's [account-recovery.ts](backend/routes/account-recovery.ts) refuses them too. Password
   sign-in is untouched: Django won't authenticate an inactive user, so it answers "Invalid password".
-  Any new path that activates an account must also clear the marker. FlowExecutor swaps any remaining
+  Any new path that activates an account must also clear the marker. The marker is also what the
+  backend's hourly sweep ([pending-cleanup.ts](backend/lib/pending-cleanup.ts),
+  `PENDING_ACCOUNT_EXPIRY_HOURS`, on in production only) uses to **delete** sign-ups never confirmed
+  — so it must never be set on an account that is meant to last, nor left behind on one. FlowExecutor swaps any remaining
   "Unknown error" for a generic message (`accessDeniedMessage`).
 - **The Tokens tab is temporarily disabled, and the real block is at the edge.** authentik lets any
   signed-in user `POST /api/v3/core/tokens/` (`rbac_allow_create_without_perm`), with no group or

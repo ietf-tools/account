@@ -550,8 +550,40 @@ replica multiplies every number below — move it to a shared store first.
   were used for.
 - authentik's own mail (sign-up confirmation, password reset) is not covered by
   any of this: it is bounded by the flows' captcha stage and the email stage's
-  per-address resend limit. Rate limiting `/api/v3/flows/executor/*` and
-  `/app/api/*` at Cloudflare is a worthwhile backstop for both.
+  per-address resend limit, with the edge rules below as a backstop.
+
+#### Unconfirmed sign-ups expire
+
+Manual sign-up creates the account before the address is confirmed, and authentik
+never removes it. Once an hour the backend deletes sign-ups older than
+`PENDING_ACCOUNT_EXPIRY_HOURS` (48 in production, off elsewhere) — see
+[`backend/lib/pending-cleanup.ts`](backend/lib/pending-cleanup.ts). It only ever
+deletes an account that is inactive, has never signed in, and still carries
+`attributes.pending_verification`, re-read from authentik immediately before the
+delete — so a confirmed account, a banned one, and any sign-up from before the
+marker existed are all left alone. The `AUTHENTIK_API_TOKEN` service account needs
+permission to delete users; each deletion is logged with the username.
+
+#### Edge rate limits (Cloudflare)
+
+A coarse per-IP backstop behind the limits above, as **Cloudflare rate limiting
+rules** (Security → WAF → Rate limiting rules). Like the redirect and WAF rules
+they live in the dashboard, not in this repo. All count by IP and use the
+**Block** action — every request they match is a `fetch` from the SPA, which
+cannot solve a challenge page.
+
+| # | Protects | Expression | Rate | Block for |
+| --- | --- | --- | --- | --- |
+| RL1 | Backend routes that send mail or check a password | `http.host eq "account.ietf.org" and http.request.method eq "POST" and http.request.uri.path in {"/app/api/email-change" "/app/api/recovery-emails" "/app/api/account-recovery" "/app/api/migration/validate"}` | 15 / 10 min | 1 hour |
+| RL2 | authentik sign-up and password-reset mail, including the email stage's resend | `http.host eq "account.ietf.org" and http.request.method eq "POST" and (starts_with(http.request.uri.path, "/api/v3/flows/executor/ietf-enrollment/") or starts_with(http.request.uri.path, "/api/v3/flows/executor/ietf-recovery/") or starts_with(http.request.uri.path, "/api/v3/flows/executor/ietf-social-enrollment/"))` | 30 / 10 min | 1 hour |
+| RL3 | Password guessing on sign-in | `http.host eq "account.ietf.org" and http.request.method eq "POST" and (starts_with(http.request.uri.path, "/api/v3/flows/executor/ietf-login/") or starts_with(http.request.uri.path, "/api/v3/flows/executor/default-authentication-flow/"))` | 60 / 10 min | 10 min |
+| RL4 | Flood guard for the rest | `http.host eq "account.ietf.org" and (starts_with(http.request.uri.path, "/app/api/") or starts_with(http.request.uri.path, "/api/v3/flows/"))` | 300 / 1 min | 1 min |
+
+RL1 sits at two to three times the backend's own per-IP limits, so the backend
+answers first with a readable message. RL3 is loose on purpose: authentik answers
+a wrong password with a `200`, so failures can't be counted apart from successes,
+and a meeting network or corporate NAT puts many sign-ins behind one address.
+RL4 leaves `/api/v3/core/users/me/` out of scope because every page load calls it.
 
 ### Blocked authentik endpoints (WAF)
 

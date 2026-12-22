@@ -92,6 +92,15 @@ export const config = {
     secretKey: process.env.TURNSTILE_SECRET_KEY ?? ''
   },
 
+  // How long a manual sign-up may sit unconfirmed before the backend deletes it
+  // (lib/pending-cleanup.ts). Off unless asked for outside production: a dev
+  // backend usually points at a shared authentik, and deleting accounts there
+  // should never be a side effect of `npm run dev`. 0 disables it.
+  pendingAccountExpiryHours: nonNegativeNumber(
+    'PENDING_ACCOUNT_EXPIRY_HOURS',
+    process.env.NODE_ENV === 'production' ? 48 : 0
+  ),
+
   // Bounds on backend-sent mail beyond the per-account / per-recipient limits in
   // lib/mail-limits.ts.
   mail: {
