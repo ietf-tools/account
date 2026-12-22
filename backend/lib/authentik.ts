@@ -1,6 +1,7 @@
 import type { FastifyRequest } from 'fastify'
 
 import { config } from './config.ts'
+import { clientIp } from './client-ip.ts'
 import { errorMessage } from './errors.ts'
 import type { Attributes } from './attributes.ts'
 
@@ -88,11 +89,14 @@ function clientHeaders(client?: ClientIdentity): Record<string, string> {
 }
 
 // Pull the acting browser's client identity off a Fastify request, to forward to
-// authentik (see clientHeaders). `request.ip` is the real client IP only because
-// the backend runs with `trustProxy` in production (see backend/index.ts); in dev
-// it's the socket peer, which is the best we have and harmless.
+// authentik (see clientHeaders). The IP comes from lib/client-ip.ts, not
+// `request.ip`, which a client can choose behind Cloudflare — and this value is
+// sent with the admin token, so authentik records it as fact.
 export function clientFromRequest(request?: FastifyRequest): ClientIdentity {
-  return { ip: request?.ip, userAgent: request?.headers?.['user-agent'] }
+  return {
+    ip: request ? clientIp(request) : undefined,
+    userAgent: request?.headers?.['user-agent']
+  }
 }
 
 // Wrap fetch so a network/DNS failure surfaces as a clean 502 rather than a

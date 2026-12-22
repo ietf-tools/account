@@ -8,6 +8,20 @@ function required(name: string): string {
   return value
 }
 
+// A numeric setting that must be zero or more; anything else throws at boot rather
+// than silently disabling the limit it configures.
+function nonNegativeNumber(name: string, fallback: number): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw.trim() === '') {
+    return fallback
+  }
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < 0) {
+    throw new Error(`Invalid ${name} "${raw}" (expected a number, 0 or more)`)
+  }
+  return value
+}
+
 // Normalise a URL path prefix to a single leading slash and no trailing slash
 // ("/app/api/" -> "/app/api", "api" -> "/api"). An empty/"/" value yields "",
 // i.e. routes mount at the root.
@@ -59,6 +73,35 @@ export const config = {
   port: Number(process.env.BACKEND_PORT ?? 4000),
   isProd: process.env.NODE_ENV === 'production',
   frontendUrl: process.env.FRONTEND_URL ?? 'http://localhost:3000',
+
+  // The request header the edge sets to the real client IP, lower-cased — see
+  // lib/client-ip.ts for why `request.ip` can't be used behind Cloudflare. Defaults
+  // to Cloudflare's in production; set it empty to fall back to `request.ip`.
+  clientIpHeader: (
+    process.env.CLIENT_IP_HEADER ??
+    (process.env.NODE_ENV === 'production' ? 'cf-connecting-ip' : '')
+  )
+    .trim()
+    .toLowerCase(),
+
+  // Cloudflare Turnstile for the backend's unauthenticated routes (account
+  // recovery, the Datatracker migration check) — see lib/captcha.ts. Both keys or
+  // neither: with either unset the check is skipped.
+  turnstile: {
+    siteKey: process.env.TURNSTILE_SITE_KEY ?? '',
+    secretKey: process.env.TURNSTILE_SECRET_KEY ?? ''
+  },
+
+  // Bounds on backend-sent mail beyond the per-account / per-recipient limits in
+  // lib/mail-limits.ts.
+  mail: {
+    // Ceiling on ALL mail this process sends in an hour (lib/mailer.ts). A backstop
+    // for whatever the finer limits miss; hitting it is logged as an error.
+    hourlyLimit: nonNegativeNumber('MAIL_HOURLY_LIMIT', 300),
+    // How old an account must be before it can request an email change or add a
+    // recovery address. 0 disables the hold.
+    newAccountHoldHours: nonNegativeNumber('NEW_ACCOUNT_MAIL_HOLD_HOURS', 24)
+  },
 
   // Path the API is served under. authentik owns the domain root (incl. its own
   // /api) on account.ietf.org and the app is mounted at /app, so in production

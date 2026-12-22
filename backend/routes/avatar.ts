@@ -4,7 +4,7 @@ import sharp from 'sharp'
 import { getUser, patchUser, clientFromRequest, AuthentikError } from '../lib/authentik.ts'
 import { gravatarUrl, isGravatarUrl } from '../lib/gravatar.ts'
 import { storageConfigured, putImage, deleteObject, keyFromUrl } from '../lib/storage.ts'
-import { ALLOWED_INPUT, parseDataUri, shortHash, requireUser } from '../lib/imageUpload.ts'
+import { ALLOWED_INPUT, parseDataUri, shortHash, requireUser, allowPictureChange } from '../lib/imageUpload.ts'
 import type { AuthentikUser } from '../lib/authentik.ts'
 
 /**
@@ -189,6 +189,9 @@ export default async function avatarRoutes(app: FastifyInstance) {
     if (!storageConfigured()) {
       return reply.code(500).send({ error: 'Avatar uploads are not configured on this server' })
     }
+    if (!allowPictureChange(request, reply, session)) {
+      return
+    }
 
     const parsed = parseDataUri(request.body?.image)
     if (!parsed) {
@@ -273,6 +276,9 @@ export default async function avatarRoutes(app: FastifyInstance) {
     }
     if (!storageConfigured()) {
       return reply.code(500).send({ error: 'Avatar storage is not configured on this server' })
+    }
+    if (!allowPictureChange(request, reply, session)) {
+      return
     }
     const client = clientFromRequest(request)
     try {

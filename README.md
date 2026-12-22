@@ -516,6 +516,43 @@ that's safe: the browser only *loads* `/if/flow/ietf-{enrollment,recovery}/` fro
 the email links — those pages drive the executor API directly and never hit that
 path.)
 
+### Abuse limits
+
+The backend throttles everything that sends mail, checks a credential or does
+heavy work. All of it is in-memory ([`backend/lib/rate-limit.ts`](backend/lib/rate-limit.ts)):
+it resets on restart and is **per process**, so running more than one backend
+replica multiplies every number below — move it to a shared store first.
+
+| What | Keyed on | Limit | When exceeded |
+| --- | --- | --- | --- |
+| Email-change + add-recovery-address requests (shared) | account | 5 / hour, 10 / day | `429` |
+| …the same, for new accounts | account age | none for the first `NEW_ACCOUNT_MAIL_HOLD_HOURS` (24; Datatracker-migrated accounts exempt) | `403` |
+| Any confirmation / recovery mail | recipient mailbox, per flow (`+tag` ignored) | 1 / 5 min, 5 / day | answers "sent", mails nothing |
+| All backend mail | process | `MAIL_HOURLY_LIMIT` (300) / hour | send fails, logged as an error |
+| Account-recovery request | client IP | 5 / 15 min, 20 / day, plus captcha | `429` / `400` |
+| Datatracker credential check (`/migration/validate`) | client IP | 10 / 15 min, 30 / day, plus captcha | `429` / `400` |
+| …the same | identifier | 5 / 15 min, 15 / day | `429` |
+| Avatar / portrait changes (shared) | account | 10 / hour, 30 / day | `429` |
+| GitHub username refresh | account | 10 / hour | `429` |
+
+- **Client IP** comes from the header named by `CLIENT_IP_HEADER`
+  (`cf-connecting-ip` in production), not `X-Forwarded-For`, which a client can
+  set behind Cloudflare. This holds only while the backend is reachable through
+  the edge alone.
+- **Captcha** is Cloudflare Turnstile, enabled by setting `TURNSTILE_SITE_KEY`
+  and `TURNSTILE_SECRET_KEY` on the backend; the SPA asks the backend whether to
+  render it (`GET …/api/captcha`), so there is nothing to configure at build time.
+  Unset, the two unauthenticated forms run without one (the backend warns at boot).
+- **No display names in mail to unconfirmed addresses** — the backend's
+  email-change and recovery-address confirmations, and both authentik templates in
+  [`authentik/email-templates/`](authentik/email-templates/), greet with a plain
+  "Hello,". The name is free text and was the payload of the spam these routes
+  were used for.
+- authentik's own mail (sign-up confirmation, password reset) is not covered by
+  any of this: it is bounded by the flows' captcha stage and the email stage's
+  per-address resend limit. Rate limiting `/api/v3/flows/executor/*` and
+  `/app/api/*` at Cloudflare is a worthwhile backstop for both.
+
 ### Blocked authentik endpoints (WAF)
 
 Hiding something in the SPA is not a gate: the browser talks to authentik's API

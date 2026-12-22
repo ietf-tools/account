@@ -275,6 +275,23 @@ fresh cookie jar per `begin`.)
   fly, so it can't be looked up. Deactivation must also drop `attributes.pending_verification` (see
   the account-status gotcha above), and admin-API lookups there re-check results by exact match
   because an ignored filter returns *every* user.
+- **Anything that sends mail, checks a credential or does heavy work must take from a limiter
+  first.** The email-change and add-recovery-address requests were used to mass-mail strangers: one
+  signed-in account, an address of its choosing per request, and a greeting carrying its free-text
+  display name. The bounds now, all in-memory ([rate-limit.ts](backend/lib/rate-limit.ts) — per
+  process, so more than one replica multiplies them): per account, per recipient mailbox and a
+  new-account hold ([mail-limits.ts](backend/lib/mail-limits.ts)); a process-wide hourly ceiling
+  inside [mailer.ts](backend/lib/mailer.ts), which is what covers a mail path added later; a
+  captcha ([captcha.ts](backend/lib/captcha.ts), Turnstile, optional via env) plus per-IP limits on
+  the two unauthenticated routes (account recovery, `/migration/validate` — the latter is otherwise a
+  password-guessing proxy onto Datatracker). Three rules to keep: **key on `clientIp()`
+  ([client-ip.ts](backend/lib/client-ip.ts)), never `request.ip`** — with `trustProxy` that is the
+  leftmost `X-Forwarded-For` entry, which the client picks behind Cloudflare; **a limit that only
+  applies after a secret lookup matched must fail silently** (the recipient quota answers "sent" —
+  a 429 there is the enumeration oracle those routes avoid; the same reason their mail is sent off
+  the response path); and **never put `user.name` in mail to an address that isn't already
+  confirmed on that account** (also true of the two authentik templates). authentik's own email
+  stages are bounded by authentik, not by this (captcha stage + its per-address resend limit).
 - **Admin API token** (`AUTHENTIK_API_TOKEN`) is needed by every backend feature that writes or reads
   what the browser can't — migration, avatar/portrait, email change, and the GitHub attributes above
   (`/core/users/me/` omits `attributes` entirely). It is **never** in the auth path.

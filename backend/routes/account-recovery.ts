@@ -25,7 +25,11 @@ import {
 import type { TokenClaims } from '../lib/token.ts'
 import { sendAccountRecoveryVerification } from '../lib/mailer.ts'
 import { gravatarUrl, isGravatarUrl } from '../lib/gravatar.ts'
-import { errorMessage } from '../lib/errors.ts'
+import { errorMessage, replyError } from '../lib/errors.ts'
+import { clientIp } from '../lib/client-ip.ts'
+import { verifyCaptcha, CAPTCHA_FAILED_MESSAGE } from '../lib/captcha.ts'
+import { takeRecipientMailQuota } from '../lib/mail-limits.ts'
+import { createRateLimiter, replyRateLimited, MINUTE, DAY } from '../lib/rate-limit.ts'
 import { config } from '../lib/config.ts'
 
 /**
@@ -50,6 +54,15 @@ import { config } from '../lib/config.ts'
  * addresses that is not otherwise public. So the response is a flat `{ sent: true }`
  * whether we matched, found no account, or failed to send. A mail that never
  * arrives is the intended (and only) signal that something didn't match.
+ * The mail is sent off the response path for the same reason: waiting on SMTP only
+ * for a match would make a match answer measurably slower than a miss.
+ *
+ * ── What bounds step 1 ────────────────────────────────────────────────────────
+ * No session means nothing ties a request to an account, so it is gated by a
+ * captcha (lib/captcha.ts) and a per-IP limit — both reported, since neither says
+ * anything about any account — and the mail itself by a per-recipient quota
+ * (lib/mail-limits.ts), which is NOT reported: it only applies once the pair has
+ * matched, so a 429 there would be the oracle described above.
  *
  * ── Pre-fetch safety ──────────────────────────────────────────────────────────
  * Same guard as the other mailed links: the link only renders a page. Steps 2 and 3
@@ -57,10 +70,11 @@ import { config } from '../lib/config.ts'
  * and step 2 is a read even then.
  */
 
-/** Step 1's body: which account, and which of its recovery addresses to mail. */
+/** Step 1's body: which account, which of its recovery addresses to mail, and the solved captcha. */
 interface RequestBody {
   account?: string
   recovery?: string
+  captcha?: unknown
 }
 
 /** Step 2's body: the signed token from the recovery link. */
@@ -87,6 +101,12 @@ export default async function accountRecoveryRoutes(app: FastifyInstance) {
   // password through the admin API instead — so they do NOT apply here. This is the
   // only floor there is. See the note in README/CLAUDE if you tighten it.
   const MIN_PASSWORD_LENGTH = 8
+  // Step 1, per client IP. Generous for a person retyping an address; each request
+  // costs up to three admin API calls, so it is not free to leave open.
+  const requestLimiter = createRateLimiter([
+    { max: 5, windowMs: 15 * MINUTE },
+    { max: 20, windowMs: DAY }
+  ])
 
   // The account someone names at step 1. Username and email are kept identical by
   // this app (see routes/email-change.ts), but the sign-in form accepts either, so
@@ -136,6 +156,15 @@ export default async function accountRecoveryRoutes(app: FastifyInstance) {
       return reply.badRequest('Please enter your account email address and a recovery address.')
     }
 
+    const ip = clientIp(request)
+    const allowed = requestLimiter.take(ip)
+    if (!allowed.ok) {
+      return replyRateLimited(reply, allowed, 'Too many recovery requests.')
+    }
+    if (!(await verifyCaptcha(request.body?.captcha, ip))) {
+      return replyError(reply, 400, CAPTCHA_FAILED_MESSAGE)
+    }
+
     const client = clientFromRequest(request)
     try {
       const user = await findAccount(account)
@@ -159,6 +188,16 @@ export default async function accountRecoveryRoutes(app: FastifyInstance) {
         return { sent: true }
       }
 
+      // Bound what one mailbox can be sent, whoever is asking — reported as sent,
+      // see the header. An earlier link stays valid: the marker isn't touched.
+      if (!takeRecipientMailQuota(PURPOSE_ACCOUNT_RECOVERY, recovery).ok) {
+        request.log.warn(
+          { pk: user.pk },
+          'account-recovery: recipient mail quota exceeded (reported as sent)'
+        )
+        return { sent: true }
+      }
+
       // attributes is replaced wholesale on PATCH — read and merge (see patchUser).
       const attributes = { ...full.attributes, [PENDING_KEY]: recovery }
       await patchUser(user.pk, { attributes }, client)
@@ -170,15 +209,23 @@ export default async function accountRecoveryRoutes(app: FastifyInstance) {
         ttlSeconds: TTL_SECONDS
       })
       const url = `${config.publicAppUrl}/verify-account-recovery?token=${encodeURIComponent(token)}`
-      await sendAccountRecoveryVerification({
+      // Not awaited — see the header.
+      sendAccountRecoveryVerification({
         to: recovery,
         name: full.name || full.username,
         account: full.email || full.username,
         url,
         expiresText: TTL_TEXT
       })
-
-      request.log.info({ pk: user.pk }, 'account-recovery: link sent')
+        .then(() => {
+          request.log.info({ pk: user.pk }, 'account-recovery: link sent')
+        })
+        .catch((err: unknown) => {
+          request.log.error(
+            { pk: user.pk, err: errorMessage(err) },
+            'account-recovery: could not send link'
+          )
+        })
       return { sent: true }
     } catch (err) {
       // Even a genuine failure answers the same way: a 502 here would only be

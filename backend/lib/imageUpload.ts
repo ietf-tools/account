@@ -4,6 +4,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify'
 
 import { resolveSessionUser, clientFromRequest, AuthentikError } from './authentik.ts'
 import type { AuthentikUser } from './authentik.ts'
+import { createRateLimiter, replyRateLimited, HOUR, DAY } from './rate-limit.ts'
 
 /**
  * Shared helpers for the image-upload routes (avatar + portrait). They differ in
@@ -67,4 +68,27 @@ export async function requireUser(
   }
   request.log.info({ pk: user.pk, username: user.username }, 'avatar/portrait: acting user resolved')
   return user
+}
+
+// Every picture change decodes and re-encodes an image of up to 15 MB and writes
+// an object to storage, so an account gets a budget for them — shared by the
+// avatar and portrait routes, since it is the same work either way.
+const uploadLimiter = createRateLimiter([
+  { max: 10, windowMs: HOUR },
+  { max: 30, windowMs: DAY }
+])
+
+// Count one picture change against the caller. False means a 429 has been sent.
+export function allowPictureChange(
+  request: FastifyRequest,
+  reply: FastifyReply,
+  user: AuthentikUser
+): boolean {
+  const result = uploadLimiter.take(String(user.pk))
+  if (!result.ok) {
+    request.log.warn({ pk: user.pk }, 'avatar/portrait: picture change limit exceeded')
+    replyRateLimited(reply, result, 'You have changed your picture too many times.')
+    return false
+  }
+  return true
 }

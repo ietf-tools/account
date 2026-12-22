@@ -71,7 +71,11 @@ const props = defineProps({
   submitting: { type: Boolean, default: false },
   // A parent-side failure shown in place of the widget (e.g. authentik kept
   // rejecting tokens — see FlowExecutor's submitCaptcha). "Try again" clears it.
-  errorMessage: { type: String, default: '' }
+  errorMessage: { type: String, default: '' },
+  // Set when the widget sits inside a larger form (see useBackendCaptcha) rather
+  // than being a whole flow stage: a solved token is then held until the form is
+  // submitted, so "Verifying…" would be a spinner that never ends.
+  standalone: { type: Boolean, default: false }
 })
 const emit = defineEmits(['token', 'retry'])
 
@@ -197,9 +201,12 @@ onBeforeUnmount(() => {
 })
 
 const failureText = computed(() => props.errorMessage || failure.value)
-const busy = computed(() => state.value === 'loading' || state.value === 'solved' || props.submitting)
+const heldToken = computed(() => props.standalone && state.value === 'solved' && !props.submitting)
+const busy = computed(() => {
+  return !heldToken.value && (state.value === 'loading' || state.value === 'solved' || props.submitting)
+})
 const statusText = computed(() => {
-  if (failureText.value) {
+  if (failureText.value || heldToken.value) {
     return ''
   }
   if (state.value === 'solved' || props.submitting) {

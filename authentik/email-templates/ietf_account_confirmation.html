@@ -10,6 +10,10 @@
     user     the pending user  (.name, .username, .email)
     expires  token expiry (a datetime; use the |timeuntil filter)
 
+  Do NOT greet with {{ user.name }}: the name is free text typed at sign-up, and
+  this mail goes to an address nobody has confirmed yet (a reset reaches
+  unconfirmed sign-ups too), so it would put a stranger's wording in a mail from us.
+
   This is a standalone template (it does NOT extend authentik's email/base.html)
   so the IETF look is fully self-contained. Email-client-safe: table layout,
   inline styles, no external CSS/JS. Edit copy/colours freely.
@@ -73,7 +77,7 @@
 
             <tr>
               <td class="email-text" style="padding:12px 40px 0 40px; font-family:Helvetica,Arial,sans-serif; font-size:15px; line-height:1.6; color:#334155;">
-                <p style="margin:0 0 16px 0;">Hi {{ user.name|default:user.username }},</p>
+                <p style="margin:0 0 16px 0;">Hello,</p>
                 <p style="margin:0 0 16px 0;">
                   Welcome to the Internet Engineering Task Force (IETF) and its companion
                   organizations, the Internet Architecture Board (IAB) and Internet Research

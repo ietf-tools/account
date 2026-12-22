@@ -1,3 +1,5 @@
+import type { FastifyReply } from 'fastify'
+
 /**
  * Reading a message off a caught value.
  *
@@ -12,4 +14,14 @@ export function errorMessage(err: unknown): string {
     return err.message
   }
   return String(err)
+}
+
+/**
+ * Refuse with a message the SPA will actually show. @fastify/sensible's helpers
+ * (`reply.badRequest(text)`) put the text under `message` and the status name
+ * ("Bad Request") under `error` — and the pages read `error` first. This puts the
+ * text under both.
+ */
+export function replyError(reply: FastifyReply, status: number, message: string): FastifyReply {
+  return reply.code(status).send({ error: message, message })
 }

@@ -2,6 +2,7 @@ import nodemailer from 'nodemailer'
 import type { Transporter } from 'nodemailer'
 
 import { config } from './config.ts'
+import { createRateLimiter, HOUR } from './rate-limit.ts'
 
 /**
  * SMTP mailer for backend-sent transactional email — the verified email-change
@@ -38,6 +39,10 @@ function escapeHtml(value: unknown): string {
     .replace(/"/g, '&quot;')
 }
 
+function greeting(name?: string): string {
+  return name ? `Hi ${name},` : 'Hello,'
+}
+
 /**
  * The wording every confirmation email is built from — the shell below supplies
  * everything else. `paragraphs` and `closing` are plain text (escaped when they
@@ -47,7 +52,12 @@ interface ActionEmailContent {
   title: string
   preheader: string
   heading: string
-  name: string
+  /**
+   * Who to greet, or omitted for a plain "Hello,". A display name is free text its
+   * owner chose, so it is only ever passed for mail going to an address already
+   * confirmed on that account — see the senders below.
+   */
+  name?: string
   paragraphs: string[]
   buttonLabel: string
   url: string
@@ -127,7 +137,7 @@ function renderActionEmailHtml({
             </tr>
             <tr>
               <td class="email-text" style="padding:12px 40px 0 40px; font-family:Helvetica,Arial,sans-serif; font-size:15px; line-height:1.6; color:#334155;">
-                <p style="margin:0 0 16px 0;">Hi ${escapeHtml(name)},</p>
+                <p style="margin:0 0 16px 0;">${escapeHtml(greeting(name))}</p>
                 ${body}
               </td>
             </tr>
@@ -181,7 +191,7 @@ function renderActionEmailText({
   closing
 }: ActionEmailContent): string {
   return (
-    `Hi ${name},\n\n` +
+    `${greeting(name)}\n\n` +
     `${paragraphs.join('\n\n')}\n\n` +
     `${url}\n\n` +
     `This link is valid for ${expiresText}.\n\n` +
@@ -189,11 +199,28 @@ function renderActionEmailText({
   )
 }
 
+// Ceiling on everything this process sends, whatever asked for it — the backstop
+// behind the per-account and per-recipient limits in lib/mail-limits.ts, and the
+// only bound on a mail path added later that forgets them. 0 = no ceiling.
+const globalLimiter =
+  config.mail.hourlyLimit > 0
+    ? createRateLimiter([{ max: config.mail.hourlyLimit, windowMs: HOUR }])
+    : null
+
 async function sendActionEmail({
   to,
   subject,
   ...content
 }: ActionEmailContent & { to: string; subject: string }): Promise<void> {
+  if (globalLimiter && !globalLimiter.take('all').ok) {
+    // Legitimate volume is nowhere near this, so reaching it means something is
+    // being abused: say so where an alert can see it, in addition to the caller's
+    // own log line for the failed send.
+    console.error(
+      `mailer: hourly limit of ${config.mail.hourlyLimit} reached (MAIL_HOURLY_LIMIT) — not sending`
+    )
+    throw new Error('Outbound mail limit reached')
+  }
   await getTransport().sendMail({
     from: config.smtp.from,
     to,
@@ -206,15 +233,18 @@ async function sendActionEmail({
 /** What a caller supplies for any of the verification emails below. */
 export interface VerificationEmail {
   to: string
-  name: string
   url: string
   expiresText: string
 }
 
 // Send the verified email-change confirmation to the NEW address.
+//
+// No name in this one, nor in the recovery-address confirmation below: both go to
+// an address nobody has confirmed yet, chosen by the account's owner, and the
+// display name is theirs to write. Greeting the recipient with it handed a spammer
+// a line of their own text in a mail from us.
 export async function sendEmailChangeVerification({
   to,
-  name,
   url,
   expiresText
 }: VerificationEmail): Promise<void> {
@@ -224,7 +254,6 @@ export async function sendEmailChangeVerification({
     title: 'Confirm your new IETF account email',
     preheader: 'Confirm this new email address for your IETF account.',
     heading: 'Confirm your new email address',
-    name,
     paragraphs: [
       'We received a request to change the email address on your IETF account to this one. ' +
         'Please confirm it to complete the change — your account will use this address for ' +
@@ -248,7 +277,7 @@ export async function sendAccountRecoveryVerification({
   url,
   expiresText,
   account
-}: VerificationEmail & { account: string }): Promise<void> {
+}: VerificationEmail & { account: string; name: string }): Promise<void> {
   await sendActionEmail({
     to,
     subject: 'Recover your IETF account',
@@ -277,7 +306,6 @@ export async function sendAccountRecoveryVerification({
 // — see backend/routes/recovery-emails.ts.
 export async function sendRecoveryEmailVerification({
   to,
-  name,
   url,
   expiresText,
   account
@@ -288,7 +316,6 @@ export async function sendRecoveryEmailVerification({
     title: 'Confirm your IETF account recovery email',
     preheader: 'Confirm this address as a recovery email for your IETF account.',
     heading: 'Confirm your recovery email address',
-    name,
     paragraphs: [
       `We received a request to add this address as a recovery email for the IETF account ${account}.`,
       'Recovery addresses are only used to get back into the account if access to the primary ' +

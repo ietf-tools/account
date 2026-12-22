@@ -12,8 +12,10 @@ export function useAccountRecovery() {
   // Step 1. Resolves the same way whether or not anything matched — the backend
   // deliberately doesn't say, so nothing here can leak it either. Throws only on a
   // malformed request or a transport failure.
-  async function requestLink({ account, recovery }) {
-    await api('/account-recovery', { method: 'POST', body: { account, recovery } })
+  // `captcha` is the solved token from useBackendCaptcha (empty when the backend
+  // doesn't require one).
+  async function requestLink({ account, recovery, captcha }) {
+    await api('/account-recovery', { method: 'POST', body: { account, recovery, captcha } })
   }
 
   // Step 2. The addresses this link may promote, for the confirmation page.

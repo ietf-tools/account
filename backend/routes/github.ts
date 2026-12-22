@@ -11,6 +11,7 @@ import {
 import type { AuthentikUser, ClientIdentity } from '../lib/authentik.ts'
 import { plainObject } from '../lib/attributes.ts'
 import { fetchGithubUserById, GithubError } from '../lib/github.ts'
+import { createRateLimiter, replyRateLimited, HOUR } from '../lib/rate-limit.ts'
 
 /**
  * Fill in `attributes.github` for a signed-in user from their linked GitHub source
@@ -164,12 +165,20 @@ export default async function githubRoutes(app: FastifyInstance) {
     }
   })
 
+  // Each refresh spends one call of a GitHub API quota the whole server shares
+  // (lib/github.ts), so one account can't be allowed to drain it for everyone.
+  const refreshLimiter = createRateLimiter([{ max: 10, windowMs: HOUR }])
+
   // Resolve the linked account's numeric id to its current username and store it.
   // Idempotent: safe to click again, and it picks up a GitHub username change.
   app.post('/refresh', async (request, reply) => {
     const user = await requireCaller(request, reply)
     if (!user) {
       return
+    }
+    const allowed = refreshLimiter.take(String(user.pk))
+    if (!allowed.ok) {
+      return replyRateLimited(reply, allowed, 'You have refreshed this too many times.')
     }
     const client = clientFromRequest(request)
     try {

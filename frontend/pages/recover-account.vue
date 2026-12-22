@@ -7,6 +7,7 @@
 // the primary address still works. See backend/routes/account-recovery.ts.
 const route = useRoute()
 const { requestLink } = useAccountRecovery()
+const captcha = useBackendCaptcha()
 
 // Who the sign-in attempt was for. Absent if someone lands here directly, in which
 // case we have to ask — the backend needs to know which account to look at.
@@ -35,6 +36,9 @@ function validate() {
   } else if (!EMAIL_RE.test(recovery.value.trim())) {
     recoveryError.value = 'Please enter a valid email address.'
   }
+  if (!accountError.value && !recoveryError.value && captcha.unsolved.value) {
+    recoveryError.value = 'Please complete the security check below.'
+  }
   return !accountError.value && !recoveryError.value
 }
 
@@ -44,13 +48,18 @@ async function onSubmit() {
   }
   sending.value = true
   try {
-    await requestLink({ account: account.value.trim(), recovery: recovery.value.trim() })
+    await requestLink({
+      account: account.value.trim(),
+      recovery: recovery.value.trim(),
+      captcha: captcha.token.value
+    })
     requested.value = true
   } catch (e) {
     recoveryError.value =
       e?.data?.error || e?.data?.message || e?.message || 'Something went wrong. Please try again.'
   } finally {
     sending.value = false
+    captcha.reset()
   }
 }
 
@@ -118,6 +127,14 @@ onMounted(() => {
         </p>
         <p v-if="recoveryError" class="mt-1 text-sm text-red-600">{{ recoveryError }}</p>
       </div>
+
+      <CaptchaStage
+        v-if="captcha.challenge.value"
+        :challenge="captcha.challenge.value"
+        :submitting="sending"
+        standalone
+        @token="captcha.onToken"
+      />
 
       <button type="submit" class="btn-primary" :disabled="sending">
         {{ sending ? 'Sending…' : 'Continue' }}

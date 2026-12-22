@@ -28,7 +28,14 @@ import {
   livePendingRecoveryEmail
 } from '../lib/recovery-emails.ts'
 import { blockedEmailDomain } from '../lib/email-domains.ts'
-import { errorMessage } from '../lib/errors.ts'
+import {
+  takeAccountMailQuota,
+  takeRecipientMailQuota,
+  mailHoldUntil,
+  mailHoldMessage
+} from '../lib/mail-limits.ts'
+import { replyRateLimited } from '../lib/rate-limit.ts'
+import { errorMessage, replyError } from '../lib/errors.ts'
 import { config } from '../lib/config.ts'
 
 /**
@@ -65,6 +72,14 @@ import { config } from '../lib/config.ts'
  * the response path for the same reason — waiting on SMTP only for a free address
  * would make a taken one answer measurably faster. The cost is that a failed send
  * is only logged; the user sees the usual "check your inbox" and can ask again.
+ *
+ * ── Step 1 is rate limited ─────────────────────────────────────────────────────
+ * It mails an address of the caller's choosing, and MAX_ADDRESSES is no bound on
+ * that — it counts confirmed addresses, and a proposal never becomes one unless
+ * its recipient agrees. So the same three limits as routes/email-change.ts apply
+ * (lib/mail-limits.ts; the account quota is shared between the two routes): the
+ * new-account hold and the account's quota are reported, the recipient mailbox's
+ * quota is not — it answers "sent" and mails nothing, like an address in use.
  */
 
 /** Step 1's body: the address being proposed. */
@@ -164,16 +179,14 @@ export default async function recoveryEmailsRoutes(app: FastifyInstance) {
     }
 
     let inUse = false
-    let name = user.name || user.username
     try {
-      // Recovery addresses are how an account is identified when its owner has lost
-      // the primary address, so two accounts must not answer to the same one. Same
-      // conflict rule as routes/email-change.ts, for the same reason — and, like it,
-      // not reported: see "doesn't reveal" in the header.
-      const existing = await findUserByEmail(email)
-      inUse = Boolean(existing && String(existing.pk) !== String(user.pk))
-
       const full = await getUser(user.pk, client)
+      const heldUntil = mailHoldUntil(full)
+      if (heldUntil) {
+        return replyError(reply, 403, mailHoldMessage(heldUntil, 'add a recovery email address'))
+      }
+      // Refusals that are about the caller's own list come before the quota, so a
+      // request that was never going to send mail doesn't use any of it up.
       const stored = storedList(full)
       if (hasAddress(stored, email)) {
         return reply.conflict('That address is already one of your recovery emails.')
@@ -183,6 +196,18 @@ export default async function recoveryEmailsRoutes(app: FastifyInstance) {
           `You can have up to ${MAX_ADDRESSES} recovery email addresses. Remove one first.`
         )
       }
+      const quota = takeAccountMailQuota(user.pk)
+      if (!quota.ok) {
+        request.log.warn({ pk: user.pk }, 'recovery-emails: account mail quota exceeded')
+        return replyRateLimited(reply, quota, 'You have requested too many confirmation emails.')
+      }
+
+      // Recovery addresses are how an account is identified when its owner has lost
+      // the primary address, so two accounts must not answer to the same one. Same
+      // conflict rule as routes/email-change.ts, for the same reason — and, like it,
+      // not reported: see "doesn't reveal" in the header.
+      const existing = await findUserByEmail(email)
+      inUse = Boolean(existing && String(existing.pk) !== String(user.pk))
 
       // Stash the proposed address (attributes is replaced wholesale on PATCH, so
       // read the full object and merge — see patchUser's note). One pending address
@@ -194,7 +219,6 @@ export default async function recoveryEmailsRoutes(app: FastifyInstance) {
         [PENDING_KEY]: pendingRecoveryEmail(email, TTL_SECONDS)
       }
       await patchUser(user.pk, { attributes }, client)
-      name = full.name || name
     } catch (err) {
       if (err instanceof AuthentikError) {
         return reply.code(err.status ?? 502).send({ error: err.message })
@@ -204,6 +228,10 @@ export default async function recoveryEmailsRoutes(app: FastifyInstance) {
 
     if (inUse) {
       request.log.info({ pk: user.pk }, 'recovery-emails: address in use, verification not sent')
+    } else if (!takeRecipientMailQuota(PURPOSE_RECOVERY_EMAIL, email).ok) {
+      // Not reported either — see "rate limited" in the header. An earlier link to
+      // this address is still good as long as the pending marker names it.
+      request.log.warn({ pk: user.pk }, 'recovery-emails: recipient mail quota exceeded, not sent')
     } else {
       const token = signVerificationToken({
         purpose: PURPOSE_RECOVERY_EMAIL,
@@ -215,7 +243,6 @@ export default async function recoveryEmailsRoutes(app: FastifyInstance) {
       // Not awaited — see "doesn't reveal" in the header.
       sendRecoveryEmailVerification({
         to: email,
-        name,
         account: user.email || user.username,
         url,
         expiresText: TTL_TEXT

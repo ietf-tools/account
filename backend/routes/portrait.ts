@@ -3,7 +3,7 @@ import sharp from 'sharp'
 
 import { getUser, patchUser, clientFromRequest, AuthentikError } from '../lib/authentik.ts'
 import { storageConfigured, putImage, deleteObject, keyFromUrl } from '../lib/storage.ts'
-import { ALLOWED_INPUT, parseDataUri, shortHash, requireUser } from '../lib/imageUpload.ts'
+import { ALLOWED_INPUT, parseDataUri, shortHash, requireUser, allowPictureChange } from '../lib/imageUpload.ts'
 
 /**
  * Portrait picture — a higher-resolution, full-frame photo of the user, stored
@@ -66,6 +66,9 @@ export default async function portraitRoutes(app: FastifyInstance) {
     }
     if (!storageConfigured()) {
       return reply.code(500).send({ error: 'Picture uploads are not configured on this server' })
+    }
+    if (!allowPictureChange(request, reply, session)) {
+      return
     }
 
     const parsed = parseDataUri(request.body?.image)

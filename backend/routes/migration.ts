@@ -7,6 +7,10 @@ import {
 import type { DatatrackerPerson } from '../lib/datatracker-migration.ts'
 import { findUserByUsername, createUser, setUserPassword, AuthentikError } from '../lib/authentik.ts'
 import type { AuthentikUser } from '../lib/authentik.ts'
+import { clientIp } from '../lib/client-ip.ts'
+import { replyError } from '../lib/errors.ts'
+import { verifyCaptcha, CAPTCHA_FAILED_MESSAGE } from '../lib/captcha.ts'
+import { createRateLimiter, replyRateLimited, MINUTE, DAY } from '../lib/rate-limit.ts'
 
 /**
  * Legacy account migration — logic that deliberately lives in the backend.
@@ -25,6 +29,13 @@ import type { AuthentikUser } from '../lib/authentik.ts'
  *      server-side in the session for the completion step.
  *   2. POST /migration/migrate — the user picks which of their emails to use for
  *      the new authentik account and optionally sets a new password; we create it.
+ *
+ * /validate is a password check against Datatracker made with OUR API key, from
+ * OUR address, answering clearly either way — left open it is a credential-stuffing
+ * proxy that Datatracker's own throttling never sees the real client of. So it is
+ * gated by a captcha (lib/captcha.ts) and limited per client IP and per identifier.
+ * The identifier limit counts every attempt, right or wrong: counting only failures
+ * would need the answer first, which is the thing being rationed.
  *
  * Nothing here is exposed to admins — it is purely a self-service path for
  * public users crossing over from the old system.
@@ -46,6 +57,8 @@ declare module 'fastify' {
 interface ValidateBody {
   identifier?: string
   password?: string
+  /** The solved captcha token. */
+  captcha?: unknown
 }
 
 /** Step 2's body: which of the account's emails to use, and an optional new password. */
@@ -61,6 +74,15 @@ function usernameForEmail(email: string): string {
 }
 
 export default async function migrationRoutes(app: FastifyInstance) {
+  const ipLimiter = createRateLimiter([
+    { max: 10, windowMs: 15 * MINUTE },
+    { max: 30, windowMs: DAY }
+  ])
+  const identifierLimiter = createRateLimiter([
+    { max: 5, windowMs: 15 * MINUTE },
+    { max: 15, windowMs: DAY }
+  ])
+
   // Return the first of the given emails that already exists in authentik, if
   // any — used to detect an account that has already been migrated. Matched on
   // the username (the address lower-cased) rather than the email, which keeps
@@ -81,6 +103,22 @@ export default async function migrationRoutes(app: FastifyInstance) {
     const { identifier, password } = request.body ?? {}
     if (!identifier || !password) {
       return reply.badRequest('identifier and password are required')
+    }
+
+    const ip = clientIp(request)
+    const allowed = ipLimiter.take(ip)
+    if (!allowed.ok) {
+      return replyRateLimited(reply, allowed, 'Too many attempts.')
+    }
+    if (!(await verifyCaptcha(request.body?.captcha, ip))) {
+      return replyError(reply, 400, CAPTCHA_FAILED_MESSAGE)
+    }
+    // After the captcha, so a script can't lock a person out of their own
+    // identifier without solving one per attempt.
+    const attempts = identifierLimiter.take(String(identifier).trim().toLowerCase())
+    if (!attempts.ok) {
+      request.log.warn('migration: identifier attempt limit exceeded')
+      return replyRateLimited(reply, attempts, 'Too many attempts for this account.')
     }
 
     try {

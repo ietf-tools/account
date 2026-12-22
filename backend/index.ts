@@ -20,11 +20,16 @@ import datatrackerRoutes from './routes/datatracker.ts'
 import recoveryEmailsRoutes from './routes/recovery-emails.ts'
 import accountRecoveryRoutes from './routes/account-recovery.ts'
 import healthRoutes from './routes/health.ts'
+import captchaRoutes from './routes/captcha.ts'
+import { captchaEnabled } from './lib/captcha.ts'
 import serviceRoutes from './routes/service.ts'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
 const app = Fastify({
+  // Makes `request.ip` the leftmost X-Forwarded-For entry — which the client
+  // controls behind Cloudflare. Never key anything on it: use clientIp()
+  // (lib/client-ip.ts).
   trustProxy: config.isProd,
   logger: config.isProd
     ? true
@@ -32,6 +37,13 @@ const app = Fastify({
 })
 
 await app.register(sensible)
+
+if (config.isProd && !captchaEnabled()) {
+  app.log.warn(
+    'TURNSTILE_SITE_KEY / TURNSTILE_SECRET_KEY are not set: account recovery and the ' +
+      'Datatracker migration check are running without a captcha.'
+  )
+}
 
 await app.register(cors, {
   origin: config.frontendUrl,
@@ -59,6 +71,7 @@ await app.register(session, {
 // account.ietf.org production deployment — see lib/config.ts). Auth flows are NOT
 // here: the SPA talks to authentik directly. This backend is migration-only.
 await app.register(healthRoutes, { prefix: config.apiPrefix })
+await app.register(captchaRoutes, { prefix: config.apiPrefix })
 await app.register(migrationRoutes, { prefix: `${config.apiPrefix}/migration` })
 await app.register(avatarRoutes, { prefix: `${config.apiPrefix}/avatar` })
 await app.register(portraitRoutes, { prefix: `${config.apiPrefix}/portrait` })

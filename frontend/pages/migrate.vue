@@ -9,6 +9,9 @@
 //   2. Pick which email to use for the new account, optionally set a new
 //      password, and complete the migration.
 const api = useApi()
+// Step 1 is a password check the backend makes on our behalf, so it is gated by a
+// captcha when the backend asks for one — see backend/routes/migration.ts.
+const captcha = useBackendCaptcha()
 
 const step = ref(1)
 const form = reactive({ identifier: '', password: '', selectedEmail: '', newPassword: '' })
@@ -61,12 +64,16 @@ async function onValidate() {
   if (!validateCredentials()) {
     return
   }
+  if (captcha.unsolved.value) {
+    error.value = 'Please complete the security check below.'
+    return
+  }
   loading.value = true
   error.value = null
   try {
     const res = await api('/migration/validate', {
       method: 'POST',
-      body: { identifier: form.identifier, password: form.password }
+      body: { identifier: form.identifier, password: form.password, captcha: captcha.token.value }
     })
     emails.value = Array.isArray(res.emails) ? res.emails : []
     form.selectedEmail = selectableEmails.value[0] ?? ''
@@ -76,6 +83,7 @@ async function onValidate() {
     error.value = e?.data?.error || 'We could not validate those credentials. Please try again.'
   } finally {
     loading.value = false
+    captcha.reset()
   }
 }
 
@@ -131,6 +139,13 @@ function backToCredentials() {
         <input v-model="form.password" type="password" class="field-input" autocomplete="current-password" />
         <p v-if="passwordError" class="mt-1 text-sm text-red-600">{{ passwordError }}</p>
       </div>
+      <CaptchaStage
+        v-if="captcha.challenge.value"
+        :challenge="captcha.challenge.value"
+        :submitting="loading"
+        standalone
+        @token="captcha.onToken"
+      />
       <button type="submit" class="btn-primary" :disabled="loading">
         {{ loading ? 'Validating…' : 'Validate and continue' }}
       </button>

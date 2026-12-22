@@ -18,7 +18,14 @@ import {
 import { sendEmailChangeVerification } from '../lib/mailer.ts'
 import type { TokenClaims } from '../lib/token.ts'
 import { blockedEmailDomain } from '../lib/email-domains.ts'
-import { errorMessage } from '../lib/errors.ts'
+import {
+  takeAccountMailQuota,
+  takeRecipientMailQuota,
+  mailHoldUntil,
+  mailHoldMessage
+} from '../lib/mail-limits.ts'
+import { replyRateLimited } from '../lib/rate-limit.ts'
+import { errorMessage, replyError } from '../lib/errors.ts'
 import { config } from '../lib/config.ts'
 
 /**
@@ -44,6 +51,13 @@ import { config } from '../lib/config.ts'
  * only for a free address would make a taken one answer measurably faster. The
  * cost is that a failed send is only logged; the user sees the usual "check your
  * inbox" and can ask again.
+ *
+ * Step 1 mails an address of the caller's choosing, so it is bounded three ways
+ * (lib/mail-limits.ts): the account must be past the new-account hold, it has a
+ * quota of requests, and the recipient mailbox has one too. The first two are
+ * about the caller and are reported; the recipient's is not — like an address in
+ * use it answers "sent" and mails nothing, since saying otherwise would tell the
+ * caller that someone else has been mailing that address.
  *
  * We never trust a pk from the browser: the initiating caller is resolved from
  * their authentik session cookie. The confirmation step is authorised by the
@@ -114,18 +128,26 @@ export default async function emailChangeRoutes(app: FastifyInstance) {
     }
 
     let inUse = false
-    let name = user.name || user.username
     try {
+      const full = await getUser(user.pk, client)
+      const heldUntil = mailHoldUntil(full)
+      if (heldUntil) {
+        return replyError(reply, 403, mailHoldMessage(heldUntil, 'change their email address'))
+      }
+      const quota = takeAccountMailQuota(user.pk)
+      if (!quota.ok) {
+        request.log.warn({ pk: user.pk }, 'email-change: account mail quota exceeded')
+        return replyRateLimited(reply, quota, 'You have requested too many confirmation emails.')
+      }
+
       // Not reported — see the header.
       const existing = await findUserByEmail(email)
       inUse = Boolean(existing && String(existing.pk) !== String(user.pk))
 
       // Stash the desired address on the user (attributes is replaced wholesale on
       // PATCH, so read the full object and merge — see patchUser's note).
-      const full = await getUser(user.pk, client)
       const attributes = { ...full.attributes, pending_email: email }
       await patchUser(user.pk, { attributes }, client)
-      name = full.name || name
     } catch (err) {
       if (err instanceof AuthentikError) {
         return reply.code(err.status ?? 502).send({ error: err.message })
@@ -135,6 +157,10 @@ export default async function emailChangeRoutes(app: FastifyInstance) {
 
     if (inUse) {
       request.log.info({ pk: user.pk }, 'email-change: address in use, verification not sent')
+    } else if (!takeRecipientMailQuota(PURPOSE_EMAIL_CHANGE, email).ok) {
+      // Not reported either — see the header. An earlier link to this address is
+      // still good as long as the pending marker names it.
+      request.log.warn({ pk: user.pk }, 'email-change: recipient mail quota exceeded, not sent')
     } else {
       const token = signVerificationToken({
         purpose: PURPOSE_EMAIL_CHANGE,
@@ -144,7 +170,7 @@ export default async function emailChangeRoutes(app: FastifyInstance) {
       })
       const url = `${config.publicAppUrl}/verify-email-change?token=${encodeURIComponent(token)}`
       // Not awaited — see the header.
-      sendEmailChangeVerification({ to: email, name, url, expiresText: TTL_TEXT })
+      sendEmailChangeVerification({ to: email, url, expiresText: TTL_TEXT })
         .then(() => {
           request.log.info({ pk: user.pk }, 'email-change: verification sent')
         })
